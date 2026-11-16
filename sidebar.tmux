@@ -52,15 +52,44 @@ pathadd() {
 # replaces these instead of appending copies.
 set_anchor_hooks() {
 	local hook
-	for hook in after-split-window after-select-layout after-kill-pane pane-exited; do
+	for hook in after-split-window after-select-layout after-kill-pane; do
 		tmux set-hook -g "${hook}[73]" "run-shell -b '$SCRIPTS_DIR/anchor_sidebar.sh #{window_id}'"
 	done
+	# #{window_id} there is the current window, not the exited pane's
+	tmux set-hook -g "pane-exited[73]" "run-shell -b '$SCRIPTS_DIR/anchor_sidebar.sh #{hook_window}'"
+}
+
+# @treemux-persistent on: a sidebar in every window (scripts/persistent.sh).
+# New windows and sessions get one; a closing pane may leave a sidebar with
+# nothing to follow, or a window holding only sidebars. after-kill-pane
+# names no window (its #{window_id} is the current one), so it syncs them
+# all. Index 74, after the anchor hooks. A new server starts with the
+# sidebars on.
+set_persistent_hooks() {
+	local hook window persistent
+	persistent="$(get_tmux_option "@treemux-persistent" "off")"
+	for hook in after-new-window after-new-session after-kill-pane pane-exited; do
+		case "$hook" in
+			pane-exited) window="#{hook_window}" ;;
+			after-kill-pane) window="" ;;
+			*) window="#{window_id}" ;;
+		esac
+		if [ "$persistent" = on ]; then
+			tmux set-hook -g "${hook}[74]" "run-shell -b '$SCRIPTS_DIR/persistent.sh sync $window'"
+		else
+			tmux set-hook -gu "${hook}[74]"
+		fi
+	done
+	if [ "$persistent" = on ]; then
+		"$SCRIPTS_DIR/persistent.sh" start </dev/null &>/dev/null &
+	fi
 }
 
 main() {
 	set_default_key_binding_options
 	set_key_bindings
 	set_anchor_hooks
+	set_persistent_hooks
 	pathadd "$SCRIPTS_DIR/bin"
 }
 main

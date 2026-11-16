@@ -57,3 +57,18 @@ stay in the tree!
 > Dev debug mode which will open another pane for debugging.
 
     set -g @treemux-enable-debug-pane 1
+
+> I want the sidebar in every window, like a global sidebar. (default: off)
+
+    set -g @treemux-persistent 'on'
+
+While it is on (from server start), every window of every session gets a
+sidebar following its active pane, and new windows and sessions get one too.
+The sidebar keys turn it off, or back on, in every window. A sidebar is
+closed when it is the last pane in its window (besides workmux's sidebar), so
+the window closes with its last real pane.
+
+> Some windows should not get the persistent sidebar (a tmux format; a window
+for which it expands to something other than empty or `0` is skipped).
+
+    set -g @treemux-persistent-skip '#{@my_popup_session}'

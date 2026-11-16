@@ -77,7 +77,7 @@ registration_not_for_the_same_command() {
 
 sidebar_exists() {
 	local pane_id="$(sidebar_pane_id)"
-	tmux list-panes -F "#{pane_id}" 2>/dev/null |
+	tmux list-panes -t "$PANE_ID" -F "#{pane_id}" 2>/dev/null |
 		\grep -q "^${pane_id}$"
 }
 
@@ -257,8 +257,10 @@ create_sidebar() {
 	local position="$1" # left / right
 	local sidebar_id="$(split_sidebar_${position})"
 	register_sidebar "$sidebar_id"
+	# explicit target: the persistent sidebar opens in windows that are not
+	# the current one
 	if no_focus; then
-		tmux last-pane
+		tmux select-pane -t "$PANE_ID"
 	fi
 }
 
@@ -305,7 +307,10 @@ toggle_sidebar() {
 
 main() {
 	if supported_tmux_version_ok; then
-		if current_pane_is_sidebar; then
+		# persistent.sh opens single sidebars through here (TREEMUX_DIRECT)
+		if [[ "$(get_tmux_option "@treemux-persistent" "off")" == on && -z "$TREEMUX_DIRECT" ]]; then
+			exec "$CURRENT_DIR/persistent.sh" toggle "$ARGS" "$PANE_ID"
+		elif current_pane_is_sidebar; then
 			execute_command_from_main_pane
 		else
 			toggle_sidebar
