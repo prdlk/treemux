@@ -35,6 +35,10 @@ default!
 
     set -g @treemux-tree-width 60
 
+A percentage is of the window's width, with up to two decimals:
+
+    set -g @treemux-tree-width '12.5%'
+
 > The default editor size is 70%. I want the nvim editor pane to be wider by
 default!
 
@@ -72,3 +76,12 @@ the window closes with its last real pane.
 for which it expands to something other than empty or `0` is skipped).
 
     set -g @treemux-persistent-skip '#{@my_popup_session}'
+
+> Opening the sidebar shrinks every column of the window. Can one pane keep
+its width? (a pane option)
+
+    tmux set-option -p -t %3 @treemux-keep-width 1
+
+The marked pane gets its width back right after the sidebar opens, so the
+sidebar's columns come from the other panes. Closing the sidebar already
+leaves it alone (the columns go to the sidebar's neighbouring column).

@@ -35,7 +35,24 @@ if [[ -z $main_pane_pid || -z $side_pane_pid ]]; then
 	exit 101
 fi
 
-# The main pane's cwd. /proc where there is one (no process start); lsof
+# The process whose cwd the tree follows: the pane's foreground job, as
+# tmux's #{pane_current_path} (toggle.sh's starting root) is, so an editor
+# run from the pane's shell that changes its own cwd moves the tree too, and
+# the shell's cwd takes over again once the editor exits. /proc/<pid>/stat
+# field 8 (tpgid) is the terminal's foreground process group, whose leader is
+# that job. Falls back to the pane's own process without /proc (macOS) or
+# once the group leader is gone. Sets cwd_pid; starts no process.
+follow_pid() {
+	cwd_pid=$main_pane_pid
+	local stat rest fields
+	read -r stat 2>/dev/null <"/proc/$main_pane_pid/stat" || return 0
+	rest=${stat##*\) }
+	fields=($rest)
+	[[ ${fields[5]} -gt 0 && -e /proc/${fields[5]}/cwd ]] && cwd_pid=${fields[5]}
+	return 0
+}
+
+# A process's cwd. /proc where there is one (no process start); lsof
 # elsewhere (macOS).
 pane_cwd() {
 	if [[ -e /proc/$1/cwd ]]; then
@@ -61,7 +78,8 @@ tree_call() {
 exec {sleep_fd}<> <(:)
 nap() { read -rt "$1" -u "$sleep_fd"; }
 
-main_pane_prevcwd="$(pane_cwd "$main_pane_pid")"
+follow_pid
+main_pane_prevcwd="$(pane_cwd "$cwd_pid")"
 echo "Watching main pane (pid = $main_pane_pid), updating side pane (pid = $side_pane_pid)"
 echo "Initial main pane cwd: $main_pane_prevcwd"
 echo "Initial nvim-tree/neo-tree pane root: $SIDE_PANE_ROOT"
@@ -81,13 +99,14 @@ side_pane_root="$(tree_call go_random "$main_pane_prevcwd" "$SIDE_PANE_ROOT")"
 echo "$tree_filetype detected! Side pane root: $side_pane_root"
 
 interval="$REFRESH_INTERVAL"
-tick=0
+focus_checked=0
 # Both panes alive: their processes (the pane's shell, the sidebar's nvim)
 # stand for them, and kill -0 costs no process start.
 while kill -0 "$main_pane_pid" 2>/dev/null && kill -0 "$side_pane_pid" 2>/dev/null; do
 	# Same directory as before (same inode): nothing to read or do.
-	if ! [[ /proc/$main_pane_pid/cwd -ef $main_pane_prevcwd ]]; then
-		main_pane_cwd="$(pane_cwd "$main_pane_pid")"
+	follow_pid
+	if ! [[ /proc/$cwd_pid/cwd -ef $main_pane_prevcwd ]]; then
+		main_pane_cwd="$(pane_cwd "$cwd_pid")"
 		if [[ -z "$main_pane_cwd" ]]; then
 			echo "Can't find main pane's cwd. Exiting.."
 			break
@@ -117,8 +136,10 @@ while kill -0 "$main_pane_pid" 2>/dev/null && kill -0 "$side_pane_pid" 2>/dev/nu
 	fi
 
 	# Poll fast only while the main pane or the sidebar is focused. Asking tmux
-	# starts a process, so while focused ask once per second, not every tick.
-	if (( tick % 10 == 0 )) || [[ $interval != "$REFRESH_INTERVAL" ]]; then
+	# starts a process, so while focused ask once per second (EPOCHSECONDS, a
+	# builtin), whatever the interval, not every tick.
+	if (( EPOCHSECONDS != focus_checked )) || [[ $interval != "$REFRESH_INTERVAL" ]]; then
+		focus_checked=$EPOCHSECONDS
 		read -r -d '' main_pane_active window_active side_pane_active < <(
 			tmux display -pt "$MAIN_PANE_ID" '#{pane_active} #{window_active}' \; display -pt "$SIDE_PANE_ID" '#{pane_active}' 2>/dev/null
 		)
@@ -130,6 +151,12 @@ while kill -0 "$main_pane_pid" 2>/dev/null && kill -0 "$side_pane_pid" 2>/dev/nu
 			interval="$REFRESH_INTERVAL_INACTIVE_WINDOW"
 		fi
 	fi
-	tick=$((tick + 1))
 	nap "$interval"
 done
+
+# The main pane is gone: the tree has nothing left to follow, and alone in
+# its window it would keep the window open. (A persistent sidebar's hooks
+# give the window a new one following another pane.)
+if ! kill -0 "$main_pane_pid" 2>/dev/null; then
+	tmux kill-pane -t "$SIDE_PANE_ID" 2>/dev/null
+fi

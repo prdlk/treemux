@@ -46,8 +46,8 @@ pathadd() {
 	fi
 }
 
-# Keep a right sidebar a full-height column at the window's right edge, at
-# its configured width, after splits, layout changes and panes closing
+# Keep the sidebar a full-height column at the window's left or right edge,
+# at its configured width, after splits, layout changes and panes closing
 # (scripts/anchor_sidebar.sh). Fixed hook indexes, so reloading the config
 # replaces these instead of appending copies.
 set_anchor_hooks() {
@@ -86,6 +86,8 @@ set_persistent_hooks() {
 }
 
 main() {
+	# Once here rather than on every toggle (toggle.sh is on the key path)
+	"$SCRIPTS_DIR/check_tmux_version.sh" "$SUPPORTED_TMUX_VERSION" || return
 	set_default_key_binding_options
 	set_key_bindings
 	set_anchor_hooks

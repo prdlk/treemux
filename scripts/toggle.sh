@@ -8,25 +8,35 @@ source "$CURRENT_DIR/variables.sh"
 # script global vars
 ARGS="$1"               # example args format: "nvim,,,python3,right,20,0.5,2,5,0,focus"
 PANE_ID="$2"
-NVIM_COMMAND="$(echo "$ARGS"  | cut -d',' -f1)"   # "nvim" or "NVIM_APPNAME=nvim-treemux nvim"
-TREE_NVIM_INIT_FILE="$(echo "$ARGS"  | cut -d',' -f2)"   # "~/.tmux/plugins/treemux/configs/treemux_init.vim"
-EDITOR_NVIM_INIT_FILE="$(echo "$ARGS"  | cut -d',' -f3)"   # ""
-POSITION="$(echo "$ARGS" | cut -d',' -f5)"   # "right"
-SIZE="$(echo "$ARGS"     | cut -d',' -f6)"   # "20"
-EDITOR_POSITION="$(echo "$ARGS" | cut -d',' -f7)"   # "top"
-EDITOR_SIZE="$(echo "$ARGS" | cut -d',' -f8)"   # "70%"
-OPEN_FOCUS="$(echo "$ARGS" | cut -d',' -f9)"   # "editor"
-REFRESH_INTERVAL="$(echo "$ARGS"    | cut -d',' -f10)"   # "0.5"
-REFRESH_INTERVAL_INACTIVE_PANE="$(echo "$ARGS"    | cut -d',' -f11)"   # "2"
-REFRESH_INTERVAL_INACTIVE_WINDOW="$(echo "$ARGS"    | cut -d',' -f12)"   # "5"
-ENABLE_DEBUG_PANE="$(echo "$ARGS"    | cut -d',' -f13)"   # "0"
-FOCUS="$(echo "$ARGS"    | cut -d',' -f14)"   # "focus"
-TREE_CLIENT="$(echo "$ARGS" | cut -d',' -f15)" # "nvim-tree" or "neo-tree"
+# Fields, comma separated: nvim command ("nvim" or "NVIM_APPNAME=nvim-treemux
+# nvim"), tree init file, editor init file, python (unused), position
+# ("right"), size ("20"), editor position ("top"), editor size ("70%"), open
+# focus ("editor"), refresh intervals focused / inactive pane / inactive
+# window ("0.5", "2", "5"), debug pane ("0"), focus ("focus"), tree client
+# ("nvim-tree" or "neo-tree"). One `read`, no subshell per field: toggling
+# is on the key path.
+IFS=, read -r NVIM_COMMAND TREE_NVIM_INIT_FILE EDITOR_NVIM_INIT_FILE _ POSITION SIZE \
+	EDITOR_POSITION EDITOR_SIZE OPEN_FOCUS REFRESH_INTERVAL REFRESH_INTERVAL_INACTIVE_PANE \
+	REFRESH_INTERVAL_INACTIVE_WINDOW ENABLE_DEBUG_PANE FOCUS TREE_CLIENT _ <<<"$ARGS"
 
 # If you add arguments, make sure you change from kill_sidebar() as well.
 
-PANE_WIDTH="$(get_pane_info "$PANE_ID" "#{pane_width}")"
-PANE_CURRENT_PATH="$(get_pane_info "$PANE_ID" "#{pane_current_path}")"
+# Everything the toggle decides on, from one tmux process: the pane's and
+# window's widths and the pane's directory, the persistent switch, this
+# pane's sidebar registration and, if it is a sidebar itself, its main pane.
+# An unset option prints no line, so each of those two is closed by a "."
+# line.
+{
+	read -r PANE_WIDTH WINDOW_WIDTH PANE_CURRENT_PATH
+	read -r PERSISTENT
+	REGISTRATION=""
+	while IFS= read -r line && [[ $line != . ]]; do REGISTRATION="$line"; done
+	MAIN_PANE_OF_SIDEBAR=""
+	while IFS= read -r line && [[ $line != . ]]; do MAIN_PANE_OF_SIDEBAR="$line"; done
+} < <(tmux display -p -t "$PANE_ID" '#{pane_width} #{window_width} #{pane_current_path}' \; \
+	display -p '#{@treemux-persistent}' \; \
+	show -gqv "${REGISTERED_PANE_PREFIX}-${PANE_ID}" \; display -p . \; \
+	show -gqv "${REGISTERED_SIDEBAR_PREFIX}-${PANE_ID}" \; display -p .)
 
 # Root dir is either the current dir or git root dir.
 get_nvimtree_root_dir() {
@@ -44,81 +54,54 @@ get_nvimtree_root_dir() {
 	fi
 }
 
-NVIMTREE_ROOT_DIR="$(get_nvimtree_root_dir)"
-
-supported_tmux_version_ok() {
-	$CURRENT_DIR/check_tmux_version.sh "$SUPPORTED_TMUX_VERSION"
+# Per-root width memory (directory_widths.txt), unless it is /dev/null
+width_memory_enabled() {
+	! [[ $SIDEBAR_DIR/directory_widths.txt -ef /dev/null ]]
 }
 
 sidebar_registration() {
-	get_tmux_option "${REGISTERED_PANE_PREFIX}-${PANE_ID}" ""
+	echo "$REGISTRATION"
 }
 
 sidebar_pane_id() {
-	sidebar_registration |
-		cut -d',' -f1
-}
-
-sidebar_pane_args() {
-	echo "$(sidebar_registration)" |
-		cut -d',' -f2-
+	echo "${REGISTRATION%%,*}"
 }
 
 register_sidebar() {
 	local sidebar_id="$1"
-	set_tmux_option "${REGISTERED_SIDEBAR_PREFIX}-${sidebar_id}" "$PANE_ID"
-	set_tmux_option "${REGISTERED_PANE_PREFIX}-${PANE_ID}" "${sidebar_id},${ARGS}"
+	tmux set-option -gq "${REGISTERED_SIDEBAR_PREFIX}-${sidebar_id}" "$PANE_ID" \; \
+		set-option -gq "${REGISTERED_PANE_PREFIX}-${PANE_ID}" "${sidebar_id},${ARGS}"
 }
 
 registration_not_for_the_same_command() {
-	local registered_args="$(sidebar_registration | cut -d',' -f2-)"
+	local registered_args="${REGISTRATION#*,}"
 	[[ $ARGS != $registered_args ]]
 }
 
 sidebar_exists() {
-	local pane_id="$(sidebar_pane_id)"
-	tmux list-panes -t "$PANE_ID" -F "#{pane_id}" 2>/dev/null |
-		\grep -q "^${pane_id}$"
+	local panes
+	panes=$'\n'"$(tmux list-panes -t "$PANE_ID" -F "#{pane_id}" 2>/dev/null)"$'\n'
+	[[ $panes == *$'\n'"${REGISTRATION%%,*}"$'\n'* ]]
 }
 
 has_sidebar() {
-	if [ -n "$(sidebar_registration)" ] && sidebar_exists; then
-		return 0
-	else
-		return 1
-	fi
-}
-
-current_pane_width_not_changed() {
-	if [ $PANE_WIDTH -eq $1 ]; then
-		return 0
-	else
-		return 1
-	fi
+	[ -n "$REGISTRATION" ] && sidebar_exists
 }
 
 kill_sidebar() {
-	# get data before killing the sidebar
-	local sidebar_pane_id="$(sidebar_pane_id)"
-	local sidebar_args="$(sidebar_pane_args)"
-	local sidebar_position="$(echo "$sidebar_args" | cut -d',' -f5)" # left or defults to right
-	local sidebar_width="$(get_pane_info "$sidebar_pane_id" "#{pane_width}")"
-
-	$CURRENT_DIR/save_sidebar_width.sh "$NVIMTREE_ROOT_DIR" "$sidebar_width"
-
-	# kill the sidebar
-	tmux kill-pane -t "$sidebar_pane_id"
-
-	# check current pane "expanded" properly. A right sidebar is a full-height
-	# column at the window's right edge (split_sidebar_right): tmux hands its
-	# space to the neighbouring column, which need not hold the current pane,
-	# so resizing the current pane would move an unrelated border.
-	local new_current_pane_width="$(get_pane_info "$PANE_ID" "#{pane_width}")"
-	if [[ "$sidebar_position" =~ "left" ]] && current_pane_width_not_changed "$new_current_pane_width"; then
-		# need to expand current pane manually; compensate 1 column
-		tmux resize-pane -L "$((sidebar_width + 1))"
+	local sidebar_pane_id="${REGISTRATION%%,*}"
+	if width_memory_enabled; then
+		# get data before killing the sidebar
+		local sidebar_width
+		sidebar_width="$(tmux display -p -t "$sidebar_pane_id" '#{pane_width}')"
+		$CURRENT_DIR/save_sidebar_width.sh "$(get_nvimtree_root_dir)" "$sidebar_width"
 	fi
-	PANE_WIDTH="$new_current_pane_width"
+
+	# kill the sidebar. It is a full-height column at the window's left or
+	# right edge (split_sidebar_left/right): tmux hands its space to the
+	# neighbouring column, which need not hold the current pane, so nothing
+	# is resized here.
+	tmux kill-pane -t "$sidebar_pane_id"
 }
 
 sidebar_left() {
@@ -138,31 +121,29 @@ size_defined() {
 }
 
 desired_sidebar_size() {
-	local half_pane="$((PANE_WIDTH / 2))"
-	if directory_in_sidebar_file "$NVIMTREE_ROOT_DIR"; then
+	local half_pane="$((PANE_WIDTH / 2))" stored="" size="$SIZE"
+	# a percentage ("12.5%") is of the window's width
+	width_in_columns "$size" "$WINDOW_WIDTH"
+	size="$REPLY"
+	if width_memory_enabled; then
+		stored="$(width_from_sidebar_file "$NVIMTREE_ROOT_DIR" 2>/dev/null)"
+	fi
+	if [ -n "$stored" ]; then
 		# use stored sidebar width for the directory
-		echo "$(width_from_sidebar_file "$NVIMTREE_ROOT_DIR")"
-	elif size_defined && [ $SIZE -lt $half_pane ]; then
-		echo "$SIZE"
+		echo "$stored"
+	elif size_defined && [ $size -lt $half_pane ]; then
+		echo "$size"
 	else
 		echo "$half_pane"
 	fi
 }
 
-# tmux version 2.0 and below requires different argument for `join-pane`
-use_inverted_size() {
-	[ tmux_version_int -le 20 ]
-}
-
 split_sidebar_left() {
 	local sidebar_size=$(desired_sidebar_size)
-	if use_inverted_size; then
-		sidebar_size=$((PANE_WIDTH - $sidebar_size - 1))
-	fi
 
-	# mktemp --dry-run option is needed because the file shouldn't exist.
-	# -u parameter is compatible with MacOS and Linux.
-	nvim_addr="$(mktemp -u -t kiyoon-tmux-treemux-$PANE_ID.XXXXXX)"
+	# A socket path that does not exist yet (what `mktemp -u` gave, without
+	# starting a process)
+	nvim_addr="${TMPDIR:-/tmp}/kiyoon-tmux-treemux-$PANE_ID.$RANDOM$RANDOM"
 
     common_args="'+let g:nvim_tree_remote_tmux_pane=\"$PANE_ID\"' \
 			'+let g:nvim_tree_remote_tmux_split_position=\"$EDITOR_POSITION\"' \
@@ -190,10 +171,12 @@ split_sidebar_left() {
         exit 1
     fi
 
-    local sidebar_id="$(tmux new-window -c "$NVIMTREE_ROOT_DIR" -P -F "#{pane_id}" \
-        "$NVIM_COMMAND '$NVIMTREE_ROOT_DIR' --listen '$nvim_addr' ${common_args}")"
-
-	tmux join-pane -hb -l "$sidebar_size" -t "$PANE_ID" -s "$sidebar_id"
+    # -bf: a full-height column at the window's left edge, whatever panes sit
+    # left of the current one (anchor_sidebar.sh keeps it there)
+    # (@treemux-nvim-addr in the same command list: see split_sidebar_right)
+    local sidebar_id="$(tmux split-window -h -b -f -t "$PANE_ID" -l "$sidebar_size" -c "$NVIMTREE_ROOT_DIR" -P -F "#{pane_id}" \
+        "$NVIM_COMMAND '$NVIMTREE_ROOT_DIR' --listen '$nvim_addr' ${common_args}" \; \
+        set-option -p @treemux-nvim-addr "$nvim_addr")"
 
 	if [[ $ENABLE_DEBUG_PANE -eq 0 ]]
 	then
@@ -210,9 +193,9 @@ split_sidebar_left() {
 split_sidebar_right() {
 	local sidebar_size=$(desired_sidebar_size)
 
-	# mktemp --dry-run option is needed because the file shouldn't exist.
-	# -u parameter is compatible with MacOS and Linux.
-	nvim_addr="$(mktemp -u -t kiyoon-tmux-treemux-$PANE_ID.XXXXXX)"
+	# A socket path that does not exist yet (what `mktemp -u` gave, without
+	# starting a process)
+	nvim_addr="${TMPDIR:-/tmp}/kiyoon-tmux-treemux-$PANE_ID.$RANDOM$RANDOM"
 
     common_args="'+let g:nvim_tree_remote_tmux_pane=\"$PANE_ID\"' \
 			'+let g:nvim_tree_remote_tmux_split_position=\"$EDITOR_POSITION\"' \
@@ -236,8 +219,12 @@ split_sidebar_right() {
 
     # -f: a full-height column at the window's right edge, whatever panes sit
     # right of the current one (anchor_sidebar.sh keeps it there)
+    # @treemux-nvim-addr, set by the tree's nvim once it runs, is set in the
+    # same command list: before the split's focus change runs tmux hooks that
+    # check for a sidebar (tmux.conf's even-out would spread it like any pane)
     local sidebar_id="$(tmux split-window -h -f -t "$PANE_ID" -l "$sidebar_size" -c "$NVIMTREE_ROOT_DIR" -P -F "#{pane_id}" \
-        "$NVIM_COMMAND '$NVIMTREE_ROOT_DIR' --listen '$nvim_addr' ${common_args}")"
+        "$NVIM_COMMAND '$NVIMTREE_ROOT_DIR' --listen '$nvim_addr' ${common_args}" \; \
+        set-option -p @treemux-nvim-addr "$nvim_addr")"
 
 	if [[ $ENABLE_DEBUG_PANE -eq 0 ]]
 	then
@@ -253,9 +240,27 @@ split_sidebar_right() {
 	echo "$sidebar_id"
 }
 
+# The sidebar's full-height split takes its columns from every column of the
+# window in proportion. A pane marked with the pane option
+# @treemux-keep-width gets its width back afterwards, so
+# the columns come out of the others. Closing needs nothing: tmux hands the
+# sidebar's columns to its neighbouring column.
+kept_widths() {
+	tmux list-panes -t "$PANE_ID" -F '#{pane_id} #{pane_width} #{@treemux-keep-width}' | awk '$3 == 1 { print $1, $2 }'
+}
+
+restore_widths() {
+	local id width
+	while read -r id width; do
+		[ -n "$id" ] && tmux resize-pane -t "$id" -x "$width"
+	done <<<"$1"
+}
+
 create_sidebar() {
 	local position="$1" # left / right
+	local kept="$(kept_widths)"
 	local sidebar_id="$(split_sidebar_${position})"
+	restore_widths "$kept"
 	register_sidebar "$sidebar_id"
 	# explicit target: the persistent sidebar opens in windows that are not
 	# the current one
@@ -265,8 +270,7 @@ create_sidebar() {
 }
 
 current_pane_is_sidebar() {
-	local var="$(get_tmux_option "${REGISTERED_SIDEBAR_PREFIX}-${PANE_ID}" "")"
-	[ -n "$var" ]
+	[ -n "$MAIN_PANE_OF_SIDEBAR" ]
 }
 
 current_pane_too_narrow() {
@@ -274,10 +278,8 @@ current_pane_too_narrow() {
 }
 
 execute_command_from_main_pane() {
-	# get pane_id for this sidebar
-	local main_pane_id="$(get_tmux_option "${REGISTERED_SIDEBAR_PREFIX}-${PANE_ID}" "")"
 	# execute the same command as if from the "main" pane
-	$CURRENT_DIR/toggle.sh "$ARGS" "$main_pane_id"
+	$CURRENT_DIR/toggle.sh "$ARGS" "$MAIN_PANE_OF_SIDEBAR"
 }
 
 exit_if_pane_too_narrow() {
@@ -296,6 +298,7 @@ toggle_sidebar() {
 		# fi
 	else
 		exit_if_pane_too_narrow
+		NVIMTREE_ROOT_DIR="$(get_nvimtree_root_dir)"
 
 		if sidebar_left; then
 			create_sidebar "left"
@@ -305,16 +308,15 @@ toggle_sidebar() {
 	fi
 }
 
+# The tmux version is checked once, when sidebar.tmux binds the keys.
 main() {
-	if supported_tmux_version_ok; then
-		# persistent.sh opens single sidebars through here (TREEMUX_DIRECT)
-		if [[ "$(get_tmux_option "@treemux-persistent" "off")" == on && -z "$TREEMUX_DIRECT" ]]; then
-			exec "$CURRENT_DIR/persistent.sh" toggle "$ARGS" "$PANE_ID"
-		elif current_pane_is_sidebar; then
-			execute_command_from_main_pane
-		else
-			toggle_sidebar
-		fi
+	# persistent.sh opens single sidebars through here (TREEMUX_DIRECT)
+	if [[ "${PERSISTENT:-off}" == on && -z "$TREEMUX_DIRECT" ]]; then
+		exec "$CURRENT_DIR/persistent.sh" toggle "$ARGS" "$PANE_ID"
+	elif current_pane_is_sidebar; then
+		execute_command_from_main_pane
+	else
+		toggle_sidebar
 	fi
 }
 main

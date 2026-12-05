@@ -20,13 +20,48 @@ end
 
 -- Neo-tree ---------------------------------------------------------------
 
+--- A directory node already in the tree under `root`, with every ancestor
+--- expanded (so it is on screen), else nil.
+local function shown_directory(state, root, dir)
+  if state.path ~= root or not state.tree then return nil end
+  local ok, node = pcall(state.tree.get_node, state.tree, dir)
+  if not ok or not node or node.type ~= "directory" then return nil end
+  local parent_id = node:get_parent_id()
+  while parent_id do
+    local parent = state.tree:get_node(parent_id)
+    if not parent or not parent:is_expanded() then return nil end
+    parent_id = parent:get_parent_id()
+  end
+  return node
+end
+
 --- Navigate to `new_root`, reveal `dir`, then expand (`open`) or collapse it.
 --- A miss means the directory is filtered: show hidden items and retry.
+--- A directory the tree already shows under the same root is only focused
+--- and toggled: navigate() would rescan and redraw the whole tree, which on
+--- the sidebar's start (the shell's cwd is the root) was a second full scan
+--- right after the first, and on a big directory hundreds of milliseconds.
 local function neotree_reveal(new_root, dir, expand)
   local manager = require "neo-tree.sources.manager"
   local filesystem = require "neo-tree.sources.filesystem"
   local fs_cmds = require "neo-tree.sources.filesystem.commands"
   local state = manager.get_state "filesystem"
+
+  -- The root itself: always expanded, and with hide_root_node never under
+  -- the cursor (on_ok would take that for a filtered directory and show
+  -- hidden items). Only make sure the tree is rooted there.
+  if dir == new_root then
+    if state.path ~= new_root or not state.tree then filesystem.navigate(state, new_root) end
+    return
+  end
+
+  local shown = shown_directory(state, new_root, dir)
+  if shown then
+    require("neo-tree.ui.renderer").focus_node(state, dir)
+    if shown:is_expanded() ~= expand then filesystem.toggle_directory(state, shown) end
+    center()
+    return
+  end
 
   local function on_ok()
     local node = state.tree:get_node()

@@ -162,10 +162,11 @@ toggle() {
 }
 
 # A new server (option unset) starts with the sidebar on; a config reload
-# keeps whatever state it is in.
+# keeps whatever state it is in, but takes the reloaded options (position,
+# width, ...) for the sidebars opened from now on.
 start() {
-	[ -n "$(tmux show-option -gqv "$ENABLED_OPTION")" ] && return
 	tmux set-option -gq "$ARGS_OPTION" "$(tmux show-option -gqv "${VAR_KEY_PREFIX}-$(tree_key)")"
+	[ -n "$(tmux show-option -gqv "$ENABLED_OPTION")" ] && return
 	tmux set-option -gq "$ENABLED_OPTION" 1
 	sync_all
 }

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 
-# Keep a right-side sidebar a full-height column at the window's right edge,
-# @treemux-tree-width columns wide. Run from tmux hooks (sidebar.tmux) after
-# splits, layout changes and panes closing: a full-window split
-# (`split-window -f`) elsewhere or a new layout would leave the sidebar short
-# or in the middle, and a closing neighbour or an even layout would hand it
-# columns. A manual resize-pane of the sidebar lasts until the next of those
-# events. Windows with more than one sidebar are left alone, since only one
-# can hold the edge.
+# Keep the sidebar a full-height column at the window's left or right edge
+# (@treemux-tree-position), @treemux-tree-width columns (or percent of the
+# window, "20%") wide. Run from tmux
+# hooks (sidebar.tmux) after splits, layout changes and panes closing: a
+# full-window split (`split-window -f`) elsewhere or a new layout would leave
+# the sidebar short or in the middle, and a closing neighbour or an even
+# layout would hand it columns. A manual resize-pane of the sidebar lasts
+# until the next of those events. Windows with more than one sidebar are left
+# alone, since only one can hold the edge.
 #
 # Usage: anchor_sidebar.sh <window_id>
 
@@ -20,7 +21,8 @@ source "$CURRENT_DIR/tree_helpers.sh"
 WINDOW_ID="$1"
 
 main() {
-	[[ "$(tree_position)" =~ "left" ]] && return
+	local left=""
+	[[ "$(tree_position)" =~ "left" ]] && left=1
 	# gone already (pane-exited of its last pane)
 	tmux display-message -p -t "$WINDOW_ID" "" >/dev/null 2>&1 || return
 	[ "$(tmux display-message -p -t "$WINDOW_ID" '#{window_zoomed_flag}')" = 1 ] && return
@@ -32,22 +34,30 @@ main() {
 	local window_width window_height
 	read -r window_width window_height < <(tmux display-message -p -t "$WINDOW_ID" '#{window_width} #{window_height}')
 
-	local sidebar="" other="" id right height width found=0
-	local sidebar_right sidebar_height sidebar_width
-	while read -r id right height width; do
+	local sidebar="" other="" id pane_left pane_right height width found=0
+	local sidebar_left sidebar_right sidebar_height sidebar_width
+	while read -r id pane_left pane_right height width; do
 		if \grep -qxF "$id" <<<"$sidebars"; then
 			found=$((found + 1))
-			sidebar="$id" sidebar_right="$right" sidebar_height="$height" sidebar_width="$width"
+			sidebar="$id" sidebar_left="$pane_left" sidebar_right="$pane_right"
+			sidebar_height="$height" sidebar_width="$width"
 		elif [ -z "$other" ]; then
 			other="$id"
 		fi
-	done < <(tmux list-panes -t "$WINDOW_ID" -F '#{pane_id} #{pane_right} #{pane_height} #{pane_width}')
+	done < <(tmux list-panes -t "$WINDOW_ID" -F '#{pane_id} #{pane_left} #{pane_right} #{pane_height} #{pane_width}')
 
 	[ "$found" -eq 1 ] && [ -n "$other" ] || return
-	local want
+	local want at_edge
 	want="$(tree_width)"
-	if [ "$sidebar_right" -ne $((window_width - 1)) ] || [ "$sidebar_height" -ne "$window_height" ]; then
-		tmux move-pane -h -f -d -l "$want" -s "$sidebar" -t "$other"
+	width_in_columns "$want" "$window_width"
+	want="$REPLY"
+	if [ -n "$left" ]; then
+		[ "$sidebar_left" -eq 0 ] && at_edge=1
+	else
+		[ "$sidebar_right" -eq $((window_width - 1)) ] && at_edge=1
+	fi
+	if [ -z "$at_edge" ] || [ "$sidebar_height" -ne "$window_height" ]; then
+		tmux move-pane -h -f -d ${left:+-b} -l "$want" -s "$sidebar" -t "$other"
 	elif [ "$sidebar_width" -ne "$want" ]; then
 		tmux resize-pane -t "$sidebar" -x "$want"
 	fi

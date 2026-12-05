@@ -104,3 +104,20 @@ tmux_version_int() {
 	local tmux_version_string=$(tmux -V)
 	echo "$(_get_digits_from_string "$tmux_version_string")"
 }
+
+# Columns for a width option, in REPLY: "N" as is, "P%" as P percent of
+# window width $2, where P may have up to two decimals ("12.5%"). bash
+# arithmetic is integer, so P is taken in hundredths. REPLY, not stdout:
+# toggling is on the key path, and $(…) would fork.
+width_in_columns() {
+	local size="$1" window_width="$2"
+	if [[ $size != *% ]]; then
+		REPLY="$size"
+		return
+	fi
+	local p="${size%\%}" int frac
+	int="${p%%.*}"
+	frac="${p#"$int"}"
+	frac="${frac#.}00"
+	REPLY=$((window_width * (10#${int:-0} * 100 + 10#${frac:0:2}) / 10000))
+}
