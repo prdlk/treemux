@@ -23,9 +23,11 @@ IFS=, read -r NVIM_COMMAND TREE_NVIM_INIT_FILE EDITOR_NVIM_INIT_FILE _ POSITION 
 
 # Everything the toggle decides on, from one tmux process: the pane's and
 # window's widths and the pane's directory, the persistent switch, this
-# pane's sidebar registration and, if it is a sidebar itself, its main pane.
-# An unset option prints no line, so each of those two is closed by a "."
-# line.
+# pane's sidebar registration and, if it is a sidebar itself, its main pane,
+# then the window's panes, each with its @treemux-nvim-addr (set on a
+# sidebar in the same command list that splits it, so a sidebar has one from
+# the start). An unset option prints no line, so each of those two is closed
+# by a "." line, as is the pane list.
 {
 	read -r PANE_WIDTH WINDOW_WIDTH PANE_CURRENT_PATH
 	read -r PERSISTENT
@@ -33,10 +35,17 @@ IFS=, read -r NVIM_COMMAND TREE_NVIM_INIT_FILE EDITOR_NVIM_INIT_FILE _ POSITION 
 	while IFS= read -r line && [[ $line != . ]]; do REGISTRATION="$line"; done
 	MAIN_PANE_OF_SIDEBAR=""
 	while IFS= read -r line && [[ $line != . ]]; do MAIN_PANE_OF_SIDEBAR="$line"; done
+	WINDOW_PANES=" "
+	WINDOW_SIDEBAR=""
+	while read -r id addr && [[ $id != . ]]; do
+		WINDOW_PANES+="$id "
+		[[ -n $addr && -z $WINDOW_SIDEBAR ]] && WINDOW_SIDEBAR="$id"
+	done
 } < <(tmux display -p -t "$PANE_ID" '#{pane_width} #{window_width} #{pane_current_path}' \; \
 	display -p '#{@treemux-persistent}' \; \
 	show -gqv "${REGISTERED_PANE_PREFIX}-${PANE_ID}" \; display -p . \; \
-	show -gqv "${REGISTERED_SIDEBAR_PREFIX}-${PANE_ID}" \; display -p .)
+	show -gqv "${REGISTERED_SIDEBAR_PREFIX}-${PANE_ID}" \; display -p . \; \
+	list-panes -t "$PANE_ID" -F '#{pane_id} #{@treemux-nvim-addr}' \; display -p .)
 
 # Root dir is either the current dir or git root dir.
 get_nvimtree_root_dir() {
@@ -79,17 +88,16 @@ registration_not_for_the_same_command() {
 }
 
 sidebar_exists() {
-	local panes
-	panes=$'\n'"$(tmux list-panes -t "$PANE_ID" -F "#{pane_id}" 2>/dev/null)"$'\n'
-	[[ $panes == *$'\n'"${REGISTRATION%%,*}"$'\n'* ]]
+	[[ $WINDOW_PANES == *" ${REGISTRATION%%,*} "* ]]
 }
 
 has_sidebar() {
 	[ -n "$REGISTRATION" ] && sidebar_exists
 }
 
+# $1: the sidebar to close, by default this pane's own
 kill_sidebar() {
-	local sidebar_pane_id="${REGISTRATION%%,*}"
+	local sidebar_pane_id="${1:-${REGISTRATION%%,*}}"
 	if width_memory_enabled; then
 		# get data before killing the sidebar
 		local sidebar_width
@@ -273,6 +281,11 @@ current_pane_is_sidebar() {
 	[ -n "$MAIN_PANE_OF_SIDEBAR" ]
 }
 
+# The pane the sidebar was opened for is still in this window.
+main_pane_in_window() {
+	[[ $WINDOW_PANES == *" $MAIN_PANE_OF_SIDEBAR "* ]]
+}
+
 current_pane_too_narrow() {
 	[ $PANE_WIDTH -lt $MINIMUM_WIDTH_FOR_SIDEBAR ]
 }
@@ -289,6 +302,10 @@ exit_if_pane_too_narrow() {
 	fi
 }
 
+# A window has at most one sidebar, a full-height column at its edge,
+# whichever pane it was opened for. Toggling from another pane of the window
+# (or from a sidebar whose pane is gone) closes that one rather than opening
+# a second beside it.
 toggle_sidebar() {
 	if has_sidebar; then
 		kill_sidebar
@@ -296,6 +313,8 @@ toggle_sidebar() {
 		# if registration_not_for_the_same_command; then
 		# 	create_sidebar
 		# fi
+	elif [ -n "$WINDOW_SIDEBAR" ]; then
+		kill_sidebar "$WINDOW_SIDEBAR"
 	else
 		exit_if_pane_too_narrow
 		NVIMTREE_ROOT_DIR="$(get_nvimtree_root_dir)"
@@ -313,7 +332,7 @@ main() {
 	# persistent.sh opens single sidebars through here (TREEMUX_DIRECT)
 	if [[ "${PERSISTENT:-off}" == on && -z "$TREEMUX_DIRECT" ]]; then
 		exec "$CURRENT_DIR/persistent.sh" toggle "$ARGS" "$PANE_ID"
-	elif current_pane_is_sidebar; then
+	elif current_pane_is_sidebar && main_pane_in_window; then
 		execute_command_from_main_pane
 	else
 		toggle_sidebar
